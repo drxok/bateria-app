@@ -327,11 +327,8 @@ public class MainActivity extends Activity {
             long mins = (System.currentTimeMillis() - prefs.getLong("t_t", 0)) / 60000;
             desc = "Começou em " + startL + "% há " + (mins / 60) + " h " + (mins % 60) + " min. Agora: " + lvl + "%, "
                     + "entraram " + Math.max(0, gained) + " mAh."
-                    + (lvl < 100 ? "
-Deixe carregar até 100% e volte aqui." : "
-Chegou a 100%: pode finalizar.");
-            if (!charging() && lvl < 100) desc += "
-⚠ O carregador foi tirado: o resultado vai ficar errado.";
+                    + (lvl < 100 ? "\nDeixe carregar até 100% e volte aqui." : "\nChegou a 100%: pode finalizar.");
+            if (!charging() && lvl < 100) desc += "\n⚠ O carregador foi tirado: o resultado vai ficar errado.";
             btn = Ui.button(this, lvl >= 95 ? "Finalizar e ver resultado" : "Finalizar mesmo assim", lvl >= 95 ? Ui.FILLED : Ui.TONAL, 24, 0);
             btn.setOnClickListener(v -> {
                 if (dl < 30) { toast("Subiu pouco (" + dl + "%). Precisa de pelo menos 30% para dar uma conta boa."); return; }
