@@ -83,7 +83,7 @@ public class MainActivity extends Activity {
     final Runnable tick = new Runnable() {
         @Override public void run() {
             if (!visible) return;
-            updateLive();
+            if (!usageScreen) updateLive();
             ui.postDelayed(this, 2000);
         }
     };
@@ -96,7 +96,7 @@ public class MainActivity extends Activity {
             ui.post(() -> {
                 last = m;
                 saveHistory(m);
-                render();
+                if (!usageScreen) render();
             });
         }).start();
     }
@@ -110,6 +110,8 @@ public class MainActivity extends Activity {
     long designMah(Map<String, String> m) {
         long d = mAh(m.get("charge_full_design"));
         if (d > 0) return d;
+        long bs = prefs.getLong("bs_capacity", -1);   // "Capacity" do batterystats
+        if (bs > 500 && !prefs.contains("design")) return bs;
         return prefs.getLong("design", 4500);
     }
 
@@ -118,7 +120,8 @@ public class MainActivity extends Activity {
     }
 
     double health(Map<String, String> m) {
-        long full = mAh(m.get("charge_full")), design = designMah(m);
+        long measured = prefs.getLong("measured", -1);
+        long full = measured > 0 ? measured : mAh(m.get("charge_full")), design = designMah(m);
         if (full > 0 && design > 0) return 100.0 * full / design;
         return -1;
     }
@@ -212,7 +215,9 @@ public class MainActivity extends Activity {
         chips.setPadding(0, Ui.dp(this, 16), 0, 0);
         long full = mAh(m.get("charge_full")), design = designMah(m);
         long cyc = Sys.num(m.get("cycle_count"));
-        if (full > 0) addChip(chips, full + " mAh hoje", hfg);
+        long measuredC = prefs.getLong("measured", -1);
+        if (measuredC > 0) addChip(chips, measuredC + " mAh medidos", hfg);
+        else if (full > 0) addChip(chips, full + " mAh (estimativa do celular)", hfg);
         if (design > 0) {
             boolean k = designFromKernel(m);
             TextView dc = Ui.chip(this, design + " de fábrica" + (k ? "" : " ✎"), Ui.alpha(hfg, 0.16f), hfg);
@@ -243,6 +248,13 @@ public class MainActivity extends Activity {
         content.addView(grid2);
         updateLive();
 
+        // ---- ferramentas
+        content.addView(Ui.space(this, 22));
+        content.addView(Ui.groupLabel(this, "Investigar"));
+        content.addView(capTestCard());
+        content.addView(Ui.space(this, 10));
+        content.addView(usageEntryCard());
+
         // ---- histórico
         content.addView(Ui.space(this, 22));
         content.addView(Ui.groupLabel(this, "Histórico da saúde"));
@@ -265,6 +277,224 @@ public class MainActivity extends Activity {
         note.setPadding(0, Ui.dp(this, 10), 0, 0);
         raw.addView(note);
         content.addView(raw);
+    }
+
+    // ================================================================== TESTE DE CAPACIDADE
+
+    long counterUah() {
+        BatteryManager bm = (BatteryManager) getSystemService(Context.BATTERY_SERVICE);
+        long c = bm.getLongProperty(BatteryManager.BATTERY_PROPERTY_CHARGE_COUNTER);
+        if (c == Long.MIN_VALUE || c <= 0) c = Sys.num(Sys.readDirect(Sys.DIR + "charge_counter"));
+        if (c == Long.MIN_VALUE || c <= 0) c = Sys.num(last == null ? null : last.get("charge_counter"));
+        return c;
+    }
+
+    int levelPct() {
+        Intent i = battIntent();
+        if (i == null) return -1;
+        int l = i.getIntExtra(BatteryManager.EXTRA_LEVEL, -1), sc = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100);
+        return l < 0 ? -1 : l * 100 / sc;
+    }
+
+    boolean charging() {
+        Intent i = battIntent();
+        return i != null && i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0;
+    }
+
+    View capTestCard() {
+        LinearLayout c = Ui.card(this, Ui.S1, 28, 18);
+        c.addView(Ui.text(this, "Teste de capacidade real", 18, Ui.ON, 750));
+        long startC = prefs.getLong("t_c", -1);
+        int startL = prefs.getInt("t_l", -1);
+        int lvl = levelPct();
+        long cur = counterUah();
+        String desc;
+        TextView btn;
+        if (startC <= 0) {
+            desc = "Mede os mAh que realmente entram numa carga. Comece com a bateria baixa (ideal abaixo de 20%), "
+                    + "com o carregador ligado, e não tire da tomada até 100%.";
+            btn = Ui.button(this, "Começar agora (" + lvl + "%)", Ui.FILLED, 24, 0);
+            btn.setOnClickListener(v -> {
+                if (cur <= 0) { toast("O celular não informa o contador de carga"); return; }
+                if (!charging()) { toast("Ligue o carregador primeiro"); return; }
+                if (lvl > 60) toast("Funciona, mas fica mais exato começando com menos de 20%");
+                prefs.edit().putLong("t_c", cur).putInt("t_l", lvl).putLong("t_t", System.currentTimeMillis()).apply();
+                render();
+            });
+        } else {
+            long gained = (cur - startC) / 1000;
+            int dl = lvl - startL;
+            long mins = (System.currentTimeMillis() - prefs.getLong("t_t", 0)) / 60000;
+            desc = "Começou em " + startL + "% há " + (mins / 60) + " h " + (mins % 60) + " min. Agora: " + lvl + "%, "
+                    + "entraram " + Math.max(0, gained) + " mAh."
+                    + (lvl < 100 ? "
+Deixe carregar até 100% e volte aqui." : "
+Chegou a 100%: pode finalizar.");
+            if (!charging() && lvl < 100) desc += "
+⚠ O carregador foi tirado: o resultado vai ficar errado.";
+            btn = Ui.button(this, lvl >= 95 ? "Finalizar e ver resultado" : "Finalizar mesmo assim", lvl >= 95 ? Ui.FILLED : Ui.TONAL, 24, 0);
+            btn.setOnClickListener(v -> {
+                if (dl < 30) { toast("Subiu pouco (" + dl + "%). Precisa de pelo menos 30% para dar uma conta boa."); return; }
+                long cap = Math.round(gained * 100.0 / dl * 0.97);   // ~3% se perde em calor na carga
+                prefs.edit().putLong("measured", cap).remove("t_c").remove("t_l").remove("t_t")
+                        .putString("hist", "[]").apply();
+                toast("Capacidade medida: " + cap + " mAh");
+                reload();
+            });
+            TextView cancel = Ui.button(this, "Cancelar teste", Ui.OUTLINED, 24, 0);
+            cancel.setOnClickListener(v -> { prefs.edit().remove("t_c").remove("t_l").remove("t_t").apply(); render(); });
+            TextView d = Ui.text(this, desc, 14, Ui.ONV, 450);
+            d.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 14));
+            c.addView(d);
+            c.addView(btn, new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 48)));
+            c.addView(Ui.space(this, 8));
+            c.addView(cancel, new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 44)));
+            return c;
+        }
+        TextView d = Ui.text(this, desc, 14, Ui.ONV, 450);
+        d.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 14));
+        c.addView(d);
+        long meas = prefs.getLong("measured", -1);
+        if (meas > 0) {
+            TextView r = Ui.text(this, "Última medição: " + meas + " mAh", 14, Ui.PRI, 650);
+            r.setPadding(0, 0, 0, Ui.dp(this, 10));
+            c.addView(r);
+        }
+        c.addView(btn, new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 48)));
+        return c;
+    }
+
+    // ================================================================== O QUE GASTOU
+
+    View usageEntryCard() {
+        LinearLayout c = Ui.card(this, Ui.S1, 28, 18);
+        c.addView(Ui.text(this, "O que gastou a bateria", 18, Ui.ON, 750));
+        TextView d = Ui.text(this, "Lista os apps e partes do sistema que mais consumiram desde a última carga completa. "
+                + "Precisa do Shizuku.", 14, Ui.ONV, 450);
+        d.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 14));
+        c.addView(d);
+        TextView b = Ui.button(this, "Ver o que gastou", Ui.TONAL, 24, 0);
+        b.setOnClickListener(v -> openUsage());
+        c.addView(b, new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 48)));
+        return c;
+    }
+
+    boolean usageScreen = false;
+
+    void openUsage() {
+        if (!Sys.shizukuReady()) { toast("Permita o Shizuku primeiro"); return; }
+        usageScreen = true;
+        content.removeAllViews();
+        content.addView(subHeader("O que gastou"));
+        TextView wait = Ui.text(this, "Lendo as estatísticas…", 15, Ui.ONV, 450);
+        content.addView(wait);
+        new Thread(() -> {
+            Usage.Result r = Usage.read(this);
+            ui.post(() -> { if (usageScreen) showUsage(r); });
+        }).start();
+    }
+
+    View subHeader(String title) {
+        LinearLayout top = Ui.hbox(this);
+        top.setGravity(Gravity.CENTER_VERTICAL);
+        FrameLayout back = Ui.iconButton(this, R.drawable.ic_back, Ui.S2, Ui.ON, 48, 24, "Voltar");
+        back.setOnClickListener(v -> { usageScreen = false; render(); });
+        top.addView(back);
+        TextView t = Ui.text(this, title, 28, Ui.ON, 800);
+        t.setPadding(Ui.dp(this, 14), 0, 0, 0);
+        top.addView(t);
+        top.setPadding(0, 0, 0, Ui.dp(this, 18));
+        return top;
+    }
+
+    void showUsage(Usage.Result r) {
+        content.removeAllViews();
+        content.addView(subHeader("O que gastou"));
+        if (r.error != null) {
+            content.addView(Ui.text(this, r.error, 15, Ui.ERR, 500));
+            return;
+        }
+        if (r.capacity > 500 && prefs.getLong("bs_capacity", -1) != r.capacity) {
+            prefs.edit().putLong("bs_capacity", r.capacity).apply();
+        }
+        // resumo
+        LinearLayout sum = Ui.card(this, Ui.PRI_C, 28, 18);
+        sum.addView(Ui.text(this, "Desde a última carga completa" + (r.since.isEmpty() ? "" : " (" + r.since + ")"), 13, Ui.ON_PRI_C, 450));
+        sum.addView(Ui.text(this, Math.round(r.total) + " mAh gastos", 30, Ui.ON_PRI_C, 850));
+        StringBuilder sb = new StringBuilder();
+        if (r.screenOff >= 0) sb.append("Tela apagada: ").append(Math.round(r.screenOff)).append(" mAh");
+        if (r.screenOn >= 0) sb.append(sb.length() > 0 ? " · " : "").append("Tela acesa: ").append(Math.round(r.screenOn)).append(" mAh");
+        if (sb.length() > 0) sum.addView(Ui.text(this, sb.toString(), 14, Ui.ON_PRI_C, 500));
+        if (!r.signal.isEmpty()) {
+            TextView sg = Ui.text(this, "Sinal do celular: " + r.signal, 13, Ui.ON_PRI_C, 450);
+            sg.setPadding(0, Ui.dp(this, 8), 0, 0);
+            sum.addView(sg);
+        }
+        content.addView(sum);
+        content.addView(Ui.space(this, 18));
+        content.addView(Ui.groupLabel(this, "Quem mais gastou"));
+        LinearLayout list = Ui.card(this, Ui.S1, 28, 16);
+        int n = 0;
+        for (Usage.Item it : r.items) {
+            if (n++ >= 20) break;
+            double pct = r.total > 0 ? it.mah * 100 / r.total : 0;
+            LinearLayout row = Ui.vbox(this);
+            row.setPadding(0, Ui.dp(this, 8), 0, Ui.dp(this, 8));
+            LinearLayout line = Ui.hbox(this);
+            line.addView(Ui.oneLine(Ui.text(this, it.name, 15, Ui.ON, 600)), new LinearLayout.LayoutParams(0, Ui.WRAP, 1f));
+            line.addView(Ui.text(this, String.format(Locale.US, "%.0f mAh · %.0f%%", it.mah, pct), 14,
+                    pct >= 20 ? Ui.TER : Ui.ONV, 650));
+            row.addView(line);
+            // barra
+            FrameLayout bar = new FrameLayout(this);
+            bar.setBackground(Ui.round(this, Ui.S3, 4));
+            View fill = new View(this);
+            fill.setBackground(Ui.round(this, pct >= 20 ? Ui.TER : Ui.PRI, 4));
+            bar.addView(fill, new FrameLayout.LayoutParams(0, Ui.dp(this, 6)));
+            final double fp = Math.min(100, pct);
+            bar.post(() -> {
+                FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) fill.getLayoutParams();
+                lp.width = (int) (bar.getWidth() * fp / 100);
+                fill.setLayoutParams(lp);
+            });
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 6));
+            blp.topMargin = Ui.dp(this, 6);
+            row.addView(bar, blp);
+            if (!it.detail.isEmpty()) {
+                TextView dt = Ui.oneLine(Ui.text(this, it.detail, 11.5f, Ui.OUTLINE, 400));
+                dt.setPadding(0, Ui.dp(this, 4), 0, 0);
+                row.addView(dt);
+            }
+            list.addView(row);
+        }
+        if (r.items.isEmpty()) list.addView(Ui.text(this, "O sistema ainda não tem dados.", 14, Ui.ONV, 450));
+        content.addView(list);
+
+        content.addView(Ui.space(this, 18));
+        LinearLayout tip = Ui.card(this, Ui.S1, 28, 18);
+        tip.addView(Ui.text(this, "Testar uma noite do zero", 16, Ui.ON, 750));
+        TextView td = Ui.text(this, "Zera a contagem agora. Amanhã abra esta tela de novo: vai mostrar só o gasto da noite.",
+                14, Ui.ONV, 450);
+        td.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 12));
+        tip.addView(td);
+        TextView rs = Ui.button(this, "Zerar contagem", Ui.OUTLINED, 24, 0);
+        rs.setOnClickListener(v -> new Thread(() -> {
+            boolean ok = Usage.reset();
+            ui.post(() -> { toast(ok ? "Contagem zerada" : "Não deu para zerar"); openUsage(); });
+        }).start());
+        tip.addView(rs, new LinearLayout.LayoutParams(Ui.MATCH, Ui.dp(this, 46)));
+        content.addView(tip);
+    }
+
+    @Override
+    @SuppressWarnings("deprecation")
+    public void onBackPressed() {
+        if (usageScreen) { usageScreen = false; render(); return; }
+        super.onBackPressed();
+    }
+
+    void toast(String t) {
+        android.widget.Toast.makeText(this, t, android.widget.Toast.LENGTH_LONG).show();
     }
 
     String verdict(double h) {
