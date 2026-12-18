@@ -84,6 +84,24 @@ final class Sys {
                 }
             }
         }
+        // procura em outras pastas (bms, mmi_battery etc.) o que faltou
+        if (useShizuku && shizukuReady() && (out.get("charge_full_design") == null || out.get("cycle_count") == null)) {
+            String r = sh("grep -H . /sys/class/power_supply/*/charge_full_design /sys/class/power_supply/*/cycle_count "
+                    + "/sys/class/power_supply/*/charge_full 2>/dev/null");
+            if (r != null) {
+                for (String line : r.split("\n")) {
+                    int i = line.lastIndexOf(':');
+                    if (i <= 0) continue;
+                    String path = line.substring(0, i), v = line.substring(i + 1).trim();
+                    String key = path.substring(path.lastIndexOf('/') + 1);
+                    String src = path.replace("/sys/class/power_supply/", "").replace("/" + key, "");
+                    if (src.equals("battery")) continue;
+                    if (Sys.num(v) <= 0) continue;
+                    if (out.get(key) == null) out.put(key, v);
+                    out.put(src + "/" + key, v);
+                }
+            }
+        }
         return out;
     }
 

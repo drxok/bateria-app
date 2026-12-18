@@ -106,10 +106,40 @@ public class MainActivity extends Activity {
     }
 
     /** Saúde em % (ou -1). */
-    static double health(Map<String, String> m) {
-        long full = Sys.num(m.get("charge_full")), design = Sys.num(m.get("charge_full_design"));
+    /** Capacidade de fábrica em mAh: do kernel ou a informada (padrão do Moto Edge 2020: 4500). */
+    long designMah(Map<String, String> m) {
+        long d = mAh(m.get("charge_full_design"));
+        if (d > 0) return d;
+        return prefs.getLong("design", 4500);
+    }
+
+    boolean designFromKernel(Map<String, String> m) {
+        return mAh(m.get("charge_full_design")) > 0;
+    }
+
+    double health(Map<String, String> m) {
+        long full = mAh(m.get("charge_full")), design = designMah(m);
         if (full > 0 && design > 0) return 100.0 * full / design;
         return -1;
+    }
+
+    void designDialog() {
+        android.widget.EditText in = new android.widget.EditText(this);
+        in.setInputType(android.text.InputType.TYPE_CLASS_NUMBER);
+        in.setText(String.valueOf(prefs.getLong("design", 4500)));
+        new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle("Capacidade de fábrica (mAh)")
+                .setMessage("O Moto Edge (2020) sai de fábrica com 4500 mAh. Mude só se a bateria for outra.")
+                .setView(in)
+                .setPositiveButton("Salvar", (d, w) -> {
+                    long v = Sys.num(in.getText().toString());
+                    if (v > 500 && v < 20000) {
+                        prefs.edit().putLong("design", v).putString("hist", "[]").apply();
+                        reload();
+                    }
+                })
+                .setNegativeButton("Cancelar", null)
+                .show();
     }
 
     static long mAh(String uAh) {
@@ -169,16 +199,27 @@ public class MainActivity extends Activity {
         LinearLayout hv = Ui.vbox(this);
         hv.setPadding(Ui.dp(this, 18), 0, 0, 0);
         hv.addView(Ui.text(this, "Saúde da bateria", 14, hfg, 500));
-        hv.addView(Ui.text(this, h < 0 ? "—" : String.format(Locale.US, "%.0f%%", h), 46, hfg, 850));
+        hv.addView(Ui.text(this, h < 0 ? "—" : String.format(Locale.US, "%.0f%%", Math.min(h, 100)), 46, hfg, 850));
         hv.addView(Ui.text(this, h < 0 ? "O celular não liberou a capacidade" : verdict(h), 14, hfg, 500));
+        if (h > 0 && !designFromKernel(m)) {
+            TextView hint = Ui.text(this, "Comparando com 4500 mAh de fábrica (toque no ✎ para mudar)", 12, Ui.alpha(hfg, .75f), 400);
+            hint.setText("Comparando com " + designMah(m) + " mAh de fábrica");
+            hv.addView(hint);
+        }
         hr.addView(hv, new LinearLayout.LayoutParams(0, Ui.WRAP, 1f));
         hero.addView(hr);
         LinearLayout chips = Ui.hbox(this);
         chips.setPadding(0, Ui.dp(this, 16), 0, 0);
-        long full = mAh(m.get("charge_full")), design = mAh(m.get("charge_full_design"));
+        long full = mAh(m.get("charge_full")), design = designMah(m);
         long cyc = Sys.num(m.get("cycle_count"));
         if (full > 0) addChip(chips, full + " mAh hoje", hfg);
-        if (design > 0) addChip(chips, design + " de fábrica", hfg);
+        if (design > 0) {
+            boolean k = designFromKernel(m);
+            TextView dc = Ui.chip(this, design + " de fábrica" + (k ? "" : " ✎"), Ui.alpha(hfg, 0.16f), hfg);
+            if (!k) dc.setOnClickListener(v -> designDialog());
+            chips.addView(dc);
+            chips.addView(new View(this), new LinearLayout.LayoutParams(Ui.dp(this, 8), 1));
+        }
         if (cyc >= 0) addChip(chips, cyc + " ciclos", hfg);
         if (chips.getChildCount() > 0) {
             android.widget.HorizontalScrollView hs = new android.widget.HorizontalScrollView(this);
@@ -227,6 +268,7 @@ public class MainActivity extends Activity {
     }
 
     String verdict(double h) {
+        if (h >= 100) return "Como nova (a medição do kernel passa de 100%)";
         if (h >= 95) return "Como nova";
         if (h >= 85) return "Boa, desgaste normal";
         if (h >= 75) return "Desgaste visível";
